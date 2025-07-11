@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "449203780624",
+    "project_id": "coloranalysis-f1d45",
+    "storage_bucket": "coloranalysis-f1d45.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:449203780624:android:fae76fd7a7162525a09e95",
+        "android_client_info": {
+          "package_name": "com.app.colouranalysis"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBxARHs2guvtzYyopeXpWgyqYbTzn68tlQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
