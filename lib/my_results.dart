@@ -1,12 +1,7 @@
-// MyResultsPage.dart with Advanced Local Features (No Backend Change)
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:share_plus/share_plus.dart';
-import 'package:printing/printing.dart';
-import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
-import 'dart:convert';
-import 'dart:typed_data';
+import 'package:firebase_auth/firebase_auth.dart';
 
 class MyResultsPage extends StatefulWidget {
   const MyResultsPage({super.key});
@@ -16,236 +11,220 @@ class MyResultsPage extends StatefulWidget {
 }
 
 class _MyResultsPageState extends State<MyResultsPage> {
-  List<Map<String, dynamic>> allResults = [];
-  List<Map<String, dynamic>> filteredResults = [];
-  Set<String> favoriteResults = {}; // Local favorites
-  bool isLoading = true;
-  String searchQuery = "";
-  String selectedSeason = "All";
-  String sortOrder = "Newest First";
+  List<dynamic> _results = [];
+  bool _isLoading = true;
+  String _errorMessage = '';
+  String _filter = 'All';
 
   @override
   void initState() {
     super.initState();
-    fetchResults();
+    _fetchUserResults();
   }
 
-  Future<void> fetchResults() async {
-    const url = 'http://192.168.1.2/fetch_results.php';
+  Future<void> _fetchUserResults() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      setState(() {
+        _errorMessage = "User not logged in.";
+        _isLoading = false;
+      });
+      return;
+    }
+
+    final url = Uri.parse('http://192.168.1.8/get_results.php');
+
     try {
-      final response = await http.get(Uri.parse(url));
-      if (response.statusCode == 200) {
-        final List<dynamic> data = json.decode(response.body);
+      final response = await http.post(
+        url,
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({"firebase_uid": user.uid}),
+      );
+
+      if (!response.headers['content-type']!.contains('application/json')) {
+        throw FormatException("Expected JSON but got: ${response.body}");
+      }
+
+      final data = jsonDecode(response.body);
+
+      if (data["status"] == "success") {
         setState(() {
-          allResults = List<Map<String, dynamic>>.from(data);
-          applyFilters();
-          isLoading = false;
+          _results = data["data"] ?? [];
+          _isLoading = false;
         });
       } else {
-        setState(() => isLoading = false);
+        setState(() {
+          _errorMessage = "Server error: ${data["message"] ?? "Unknown error"}";
+          _isLoading = false;
+        });
       }
     } catch (e) {
-      setState(() => isLoading = false);
+      setState(() {
+        _errorMessage = "Error fetching results: $e";
+        _isLoading = false;
+      });
     }
   }
 
-  void applyFilters() {
-    filteredResults = allResults.where((result) {
-      final matchSearch = result["resultText"].toLowerCase().contains(searchQuery.toLowerCase()) ||
-          result["imageUrl"].toLowerCase().contains(searchQuery.toLowerCase());
-      final matchSeason = selectedSeason == "All" || extractSeason(result["resultText"]).contains(selectedSeason);
-      return matchSearch && matchSeason;
-    }).toList();
+  Future<void> _deleteResult(int index) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
 
-    filteredResults.sort((a, b) {
-      final dateA = DateTime.parse(a["timestamp"]);
-      final dateB = DateTime.parse(b["timestamp"]);
-      return sortOrder == "Newest First" ? dateB.compareTo(dateA) : dateA.compareTo(dateB);
-    });
+    final url = Uri.parse('http://192.168.1.8/delete_result.php');
+    final imageUrl = _results[index]["imageUrl"];
 
-    setState(() {});
-  }
+    try {
+      final response = await http.post(
+        url,
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({
+          "firebase_uid": user.uid,
+          "imageUrl": imageUrl,
+        }),
+      );
 
-  List<String> extractColors(String text) {
-    final regex = RegExp(r'Best Colors?:\s*(.+)', caseSensitive: false);
-    final match = regex.firstMatch(text);
-    if (match != null) {
-      return match.group(1)!.split(',').map((c) => c.trim()).toList();
+      final data = jsonDecode(response.body);
+      if (data["status"] == "success") {
+        setState(() {
+          _results.removeAt(index);
+        });
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Delete failed: ${data["message"] ?? "Unknown error"}")),
+        );
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Error deleting result: $e")),
+      );
     }
-    return [];
   }
 
-  String extractSeason(String text) {
-    final regex = RegExp(r'(Cool Winter|Warm Spring|Summer|Autumn)', caseSensitive: false);
-    final match = regex.firstMatch(text);
-    return match?.group(0) ?? "Unknown";
+  List<dynamic> _filteredResults() {
+    if (_filter == 'All') return _results;
+    return _results
+        .where((r) => (r["skin_tone"]?.toString().toLowerCase() ?? '') == _filter.toLowerCase())
+        .toList();
   }
 
-  Future<void> shareResult(Map<String, dynamic> result) async {
-    await Share.share("Image: ${result["imageUrl"]}\nTimestamp: ${result["timestamp"]}\nResult: ${result["resultText"]}");
-  }
-
-  Future<void> generatePdf(Map<String, dynamic> result) async {
-    final pdf = pw.Document();
-    pdf.addPage(
-      pw.Page(
-        build: (pw.Context context) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
+  Widget _buildResultCard(Map<String, dynamic> result, int index) {
+    return Card(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+      elevation: 6,
+      shadowColor: Colors.deepPurple.withOpacity(0.3),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            pw.Text('Color Analysis Result', style: pw.TextStyle(fontSize: 24, fontWeight: pw.FontWeight.bold)),
-            pw.SizedBox(height: 12),
-            pw.Text("Image: ${result["imageUrl"]}"),
-            pw.Text("Timestamp: ${result["timestamp"]}"),
-            pw.SizedBox(height: 8),
-            pw.Text("Gemini Result:"),
-            pw.Text(result["resultText"] ?? "No analysis found."),
+            Row(
+              children: [
+                const Icon(Icons.color_lens, color: Colors.deepPurple),
+                const SizedBox(width: 8),
+                Text(
+                  "Skin Tone: ${result["skin_tone"] ?? "N/A"}",
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.access_time, size: 18, color: Colors.grey),
+                const SizedBox(width: 6),
+                Text(
+                  result["timestamp"] ?? "N/A",
+                  style: TextStyle(color: Colors.grey[600]),
+                ),
+              ],
+            ),
+            const Divider(height: 20, thickness: 1.2),
+            Text(
+              result["result"] ?? "No result available.",
+              style: const TextStyle(fontSize: 15),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.bottomRight,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red[400],
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () => _deleteResult(index),
+                icon: const Icon(Icons.delete),
+                label: const Text("Delete"),
+              ),
+            )
           ],
         ),
       ),
     );
-    await Printing.layoutPdf(onLayout: (PdfPageFormat format) async => pdf.save());
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text("My Results")),
-      body: isLoading
+      appBar: AppBar(
+        title: const Text("My Results"),
+        centerTitle: true,
+        backgroundColor: Colors.deepPurple,
+      ),
+      body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-        onRefresh: fetchResults,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(12.0),
-              child: Column(
-                children: [
-                  TextField(
-                    decoration: const InputDecoration(
-                      hintText: "Search by keyword or image name",
-                      prefixIcon: Icon(Icons.search),
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (value) {
-                      searchQuery = value;
-                      applyFilters();
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      DropdownButton<String>(
-                        value: selectedSeason,
-                        items: ["All", "Cool Winter", "Warm Spring", "Summer", "Autumn"]
-                            .map((season) => DropdownMenuItem(value: season, child: Text(season)))
-                            .toList(),
-                        onChanged: (value) {
-                          selectedSeason = value!;
-                          applyFilters();
-                        },
-                      ),
-                      DropdownButton<String>(
-                        value: sortOrder,
-                        items: ["Newest First", "Oldest First"]
-                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                            .toList(),
-                        onChanged: (value) {
-                          sortOrder = value!;
-                          applyFilters();
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: filteredResults.isEmpty
-                  ? const Center(child: Text("No results match your filters."))
-                  : ListView.builder(
-                padding: const EdgeInsets.all(16),
-                itemCount: filteredResults.length,
-                itemBuilder: (context, index) {
-                  final result = filteredResults[index];
-                  final season = extractSeason(result["resultText"]);
-                  final palette = extractColors(result["resultText"]);
-                  return Card(
-                    elevation: 4,
-                    margin: const EdgeInsets.only(bottom: 20),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text("🖼 ${result["imageUrl"]}", style: const TextStyle(fontWeight: FontWeight.bold)),
-                              IconButton(
-                                icon: Icon(
-                                  favoriteResults.contains(result["imageUrl"])
-                                      ? Icons.favorite
-                                      : Icons.favorite_border,
-                                  color: Colors.pink,
-                                ),
-                                onPressed: () {
-                                  setState(() {
-                                    final image = result["imageUrl"];
-                                    if (favoriteResults.contains(image)) {
-                                      favoriteResults.remove(image);
-                                    } else {
-                                      favoriteResults.add(image);
-                                    }
-                                  });
-                                },
-                              )
-                            ],
-                          ),
-                          Text("⏰ ${result["timestamp"]}"),
-                          const SizedBox(height: 8),
-                          Chip(label: Text(season), backgroundColor: Colors.blue.shade100),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            children: palette
-                                .map((colorName) => Chip(
-                              label: Text(colorName),
-                              backgroundColor: Colors.grey.shade200,
-                            ))
-                                .toList(),
-                          ),
-                          const SizedBox(height: 10),
-                          ExpansionTile(
-                            title: const Text("Gemini Result"),
-                            children: [
-                              Text(result["resultText"] ?? "No analysis found."),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              TextButton.icon(
-                                onPressed: () => shareResult(result),
-                                icon: const Icon(Icons.share),
-                                label: const Text("Share"),
-                              ),
-                              TextButton.icon(
-                                onPressed: () => generatePdf(result),
-                                icon: const Icon(Icons.picture_as_pdf),
-                                label: const Text("Download PDF"),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
+          : _errorMessage.isNotEmpty
+          ? Center(
+        child: Text(
+          _errorMessage,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.red),
         ),
+      )
+          : Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: DropdownButtonFormField<String>(
+              value: _filter,
+              decoration: InputDecoration(
+                labelText: "Filter by Skin Tone",
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+              ),
+              items: ["All", "Warm Olive", "Cool Deep", "Neutral Fair"]
+                  .map((e) => DropdownMenuItem(
+                value: e,
+                child: Text(e),
+              ))
+                  .toList(),
+              onChanged: (value) {
+                if (value != null) {
+                  setState(() {
+                    _filter = value;
+                  });
+                }
+              },
+            ),
+          ),
+          Expanded(
+            child: _filteredResults().isEmpty
+                ? const Center(child: Text("No results found for this filter."))
+                : ListView.builder(
+              itemCount: _filteredResults().length,
+              itemBuilder: (context, index) {
+                final filteredIndex = _results.indexOf(_filteredResults()[index]);
+                return _buildResultCard(_filteredResults()[index], filteredIndex);
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

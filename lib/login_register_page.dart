@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'home.dart'; // your ImageAnalyzer widget
+import 'package:local_auth/local_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'home.dart';
 
 class LoginRegisterPage extends StatefulWidget {
   const LoginRegisterPage({super.key});
@@ -13,9 +17,13 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _nameController = TextEditingController();
+  final LocalAuthentication auth = LocalAuthentication();
+  final FlutterSecureStorage secureStorage = const FlutterSecureStorage();
+
   bool _isLogin = true;
-  String _errorMessage = '';
   bool _isLoading = false;
+  bool _enableBiometric = false;
+  String _errorMessage = '';
 
   Future<void> _submit() async {
     final email = _emailController.text.trim();
@@ -23,27 +31,48 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
     final name = _nameController.text.trim();
 
     if (email.isEmpty || password.isEmpty || (!_isLogin && name.isEmpty)) {
-      setState(() => _errorMessage = "Please fill all required fields.");
+      setState(() => _errorMessage = 'Please fill all required fields.');
       return;
     }
 
-    try {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = '';
-      });
+    setState(() {
+      _isLoading = true;
+      _errorMessage = '';
+    });
 
-      final auth = FirebaseAuth.instance;
+    try {
+      final authInstance = FirebaseAuth.instance;
 
       if (_isLogin) {
-        await auth.signInWithEmailAndPassword(email: email, password: password);
+        await authInstance.signInWithEmailAndPassword(
+            email: email, password: password);
       } else {
-        final userCred = await auth.createUserWithEmailAndPassword(
-          email: email,
-          password: password,
-        );
+        final userCred = await authInstance.createUserWithEmailAndPassword(
+            email: email, password: password);
 
         await userCred.user?.updateDisplayName(name);
+
+        if (_enableBiometric) {
+          final isAvailable = await auth.canCheckBiometrics;
+          if (isAvailable) {
+            final didAuthenticate = await auth.authenticate(
+              localizedReason: 'Enable fingerprint login',
+              options: const AuthenticationOptions(biometricOnly: true),
+            );
+
+            if (didAuthenticate) {
+              await secureStorage.write(key: 'email', value: email);
+              await secureStorage.write(key: 'password', value: password);
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setBool('biometric_enabled', true);
+            } else {
+              setState(() => _errorMessage = 'Fingerprint setup skipped.');
+            }
+          } else {
+            setState(() => _errorMessage = 'Biometric not available.');
+          }
+        }
       }
 
       if (context.mounted) {
@@ -53,9 +82,55 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
         );
       }
     } on FirebaseAuthException catch (e) {
-      setState(() => _errorMessage = e.message ?? "Authentication error");
+      setState(() => _errorMessage = e.message ?? 'Authentication error');
     } finally {
       setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _authenticateWithFingerprint() async {
+    final prefs = await SharedPreferences.getInstance();
+    final biometricEnabled = prefs.getBool('biometric_enabled') ?? false;
+
+    if (!biometricEnabled) {
+      setState(() => _errorMessage = 'Fingerprint login not set up.');
+      return;
+    }
+
+    final isAvailable = await auth.canCheckBiometrics;
+    if (!isAvailable) {
+      setState(() => _errorMessage = 'Biometric authentication not available.');
+      return;
+    }
+
+    final authenticated = await auth.authenticate(
+      localizedReason: 'Login with fingerprint',
+      options: const AuthenticationOptions(biometricOnly: true),
+    );
+
+    if (authenticated) {
+      final email = await secureStorage.read(key: 'email');
+      final password = await secureStorage.read(key: 'password');
+
+      if (email != null && password != null) {
+        try {
+          await FirebaseAuth.instance
+              .signInWithEmailAndPassword(email: email, password: password);
+
+          if (context.mounted) {
+            Navigator.pushReplacement(
+              context,
+              MaterialPageRoute(builder: (_) => const ImageAnalyzer()),
+            );
+          }
+        } catch (e) {
+          setState(() => _errorMessage = 'Login failed. Try again manually.');
+        }
+      } else {
+        setState(() => _errorMessage = 'Stored credentials not found.');
+      }
+    } else {
+      setState(() => _errorMessage = 'Fingerprint authentication failed.');
     }
   }
 
@@ -71,43 +146,42 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              // 🎨 App Logo/Image
-              Image.asset(
-                'assets/images/huematelogo.jpg',
-                height: 120,
-              ),
+              Image.asset('assets/images/vastraai.png', height: 120),
               const SizedBox(height: 10),
-              // 🖋️ App Name
               Text(
-                "HueMate",
+                'Discover the Look You’ll Love',
                 style: TextStyle(
-                  fontSize: 32,
+                  fontSize: 15,
                   fontWeight: FontWeight.bold,
                   color: themeColor,
                   letterSpacing: 1.5,
                 ),
               ),
               Text(
-                _isLogin ? "Welcome Back" : "Create Your Account",
+                _isLogin ? 'Welcome Back' : 'Create Your Account',
                 style: const TextStyle(fontSize: 16, color: Colors.grey),
               ),
               const SizedBox(height: 30),
 
               if (!_isLogin)
-                TextField(
-                  controller: _nameController,
-                  decoration: InputDecoration(
-                    labelText: "Name",
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.person),
-                  ),
+                Column(
+                  children: [
+                    TextField(
+                      controller: _nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'Name',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.person),
+                      ),
+                    ),
+                    const SizedBox(height: 15),
+                  ],
                 ),
-              if (!_isLogin) const SizedBox(height: 15),
 
               TextField(
                 controller: _emailController,
-                decoration: InputDecoration(
-                  labelText: "Email",
+                decoration: const InputDecoration(
+                  labelText: 'Email',
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.email),
                 ),
@@ -117,22 +191,35 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
 
               TextField(
                 controller: _passwordController,
-                decoration: InputDecoration(
-                  labelText: "Password",
+                decoration: const InputDecoration(
+                  labelText: 'Password',
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.lock),
                 ),
                 obscureText: true,
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 15),
 
-              if (_errorMessage.isNotEmpty)
-                Text(
-                  _errorMessage,
-                  style: const TextStyle(color: Colors.red),
+              if (!_isLogin)
+                Row(
+                  children: [
+                    Checkbox(
+                      value: _enableBiometric,
+                      onChanged: (val) {
+                        setState(() {
+                          _enableBiometric = val ?? false;
+                        });
+                      },
+                    ),
+                    const Text('Enable fingerprint login'),
+                  ],
                 ),
 
-              const SizedBox(height: 10),
+              if (_errorMessage.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(_errorMessage, style: const TextStyle(color: Colors.red)),
+                ),
 
               SizedBox(
                 width: double.infinity,
@@ -144,9 +231,20 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
                   onPressed: _submit,
                   child: _isLoading
                       ? const CircularProgressIndicator(color: Colors.white)
-                      : Text(_isLogin ? "Login" : "Register"),
+                      : Text(
+                    _isLogin ? 'Login' : 'Register',
+                    style: const TextStyle(color: Colors.white, fontSize: 16),
+                  ),
                 ),
               ),
+
+              if (_isLogin)
+                TextButton.icon(
+                  icon: const Icon(Icons.fingerprint),
+                  label: const Text('Login with Fingerprint'),
+                  onPressed: _authenticateWithFingerprint,
+                  style: TextButton.styleFrom(foregroundColor: themeColor),
+                ),
 
               const SizedBox(height: 10),
               TextButton(
@@ -154,6 +252,7 @@ class _LoginRegisterPageState extends State<LoginRegisterPage> {
                   setState(() {
                     _isLogin = !_isLogin;
                     _errorMessage = '';
+                    _enableBiometric = false;
                   });
                 },
                 child: Text(
